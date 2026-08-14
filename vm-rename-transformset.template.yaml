@@ -1,0 +1,75 @@
+# =============================================================================
+# FOUNDATIONAL TEMPLATE  --  DO NOT APPLY OR EDIT THIS FILE DIRECTLY
+# =============================================================================
+# !!! Do NOT run `kubectl apply -f` on this file. !!!
+# It is a STENCIL containing __PLACEHOLDER__ tokens (e.g. __TS_NS__). Applying
+# it raw fails with errors like `namespaces "__TS_NS__" not found`. Expected.
+# The wrapper script (k10-vm-restore-rename.sh) renders an EPHEMERAL copy with
+# the placeholders substituted, applies THAT, runs the restore, and cleans up.
+#
+# Placeholders (substituted by the script):
+#   __TS_NAME__   ephemeral TransformSet name
+#   __TS_NS__     Veeam Kasten install namespace (e.g. kasten-io)
+#   __SRC_NAME__  source VM name        (e.g. fedora-blue-scorpion-94)
+#   __DST_NAME__  destination VM name   (e.g. fedora-new)
+#
+# =============================================================================
+# WHY ONLY THE VM OBJECT IS RENAMED (READ THIS)
+# -----------------------------------------------------------------------------
+# This template renames ONLY the VirtualMachine resource (its name and domain
+# label). It intentionally does NOT rename DataVolumes, PVCs, or the VM's
+# volume references.
+#
+# Reason: when restoring from an EXPORTED restore point (block-mode / generic
+# volume snapshot data stored in the Kopia repository / object storage), Veeam
+# Kasten locates the exported volume data by the volume's ORIGINAL identity.
+# It builds the Kopia lookup (--override-hostname) partly from the target PVC
+# name, so renaming the PVC/DataVolume makes the lookup miss and the data
+# restore fails with: k10kopia: error: snapshot not found.
+#
+# Because the VM is always restored into a NEW namespace, disks keeping their
+# original names causes no collision. Result: VM is __DST_NAME__, its disks
+# stay __SRC_NAME__-*  (functional; only cosmetic).
+#
+# To ALSO get new-named disks, run the post-restore clone-and-swap step
+# (k10-vm-rename-disks.sh, offered at the end of the restore). That works for
+# BOTH local and exported restore points because it clones the already-restored
+# in-cluster PVCs -- no repository lookup involved. See the README.
+# =============================================================================
+apiVersion: config.kio.kasten.io/v1alpha1
+kind: TransformSet
+metadata:
+  name: __TS_NAME__
+  namespace: __TS_NS__
+spec:
+  comment: "Ephemeral VM rename __SRC_NAME__ -> __DST_NAME__ (VM object only; auto-generated; safe to delete)"
+  transforms:
+
+  # ----- VirtualMachine name ------------------------------------------------
+  - subject:
+      resource: virtualmachines
+      name: "__SRC_NAME__"
+    name: rename-vm
+    json:
+    - op: replace
+      path: /metadata/name
+      regex: "^__SRC_NAME__$"
+      value: "__DST_NAME__"
+
+  # ----- VirtualMachine domain label (keeps label == VM name) ---------------
+  - subject:
+      resource: virtualmachines
+      name: "__SRC_NAME__"
+    name: rename-vm-domain-label
+    json:
+    - op: test
+      path: /spec/template/metadata/labels/kubevirt.io~1domain
+    - op: replace
+      path: /spec/template/metadata/labels/kubevirt.io~1domain
+      regex: "^__SRC_NAME__$"
+      value: "__DST_NAME__"
+
+  # ==========================================================================
+  # Deliberately NOT renaming disks here (breaks exported-data restore).
+  # No legacy CDI/MAC transforms needed on Kasten 8.5.x+ (native VM restore).
+  # ==========================================================================
